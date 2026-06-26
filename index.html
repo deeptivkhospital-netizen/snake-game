@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Snake App</title>
+    <link rel="manifest" href="manifest.json">
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background: #2c3e50; font-family: sans-serif; touch-action: none; }
+        
+        /* UI Layer */
+        .ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 100; }
+        .ui-btn { pointer-events: auto; position: absolute; padding: 15px; background: #2ecc71; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; box-shadow: 0 4px 0 rgba(0,0,0,0.2); }
+        
+        #installBtn { top: 20px; left: 20px; }
+        #leaderBtn { top: 20px; right: 20px; background: #3498db; }
+        
+        /* Leaderboard Modal */
+        #leaderboardModal { display: none; position: absolute; top: 10%; left: 10%; width: 80%; height: 75%; background: #ded895; z-index: 200; border: 4px solid #559122; border-radius: 20px; padding: 20px; overflow-y: auto; pointer-events: auto; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        
+        #gameCanvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+    </style>
+
+    <!-- Firebase Scripts -->
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+</head>
+<body>
+
+    <div class="ui-layer">
+        <button id="installBtn" class="ui-btn" onclick="alert('To install: Tap the 3-dots in your Chrome menu and choose \'Add to Home screen\'.')">📥 Install</button>
+        <button id="leaderBtn" class="ui-btn" onclick="openModal()">🏆 Scores</button>
+    </div>
+
+    <div id="leaderboardModal">
+        <h2 style="color:#559122; text-align:center; margin-top:0;">Top Scores</h2>
+        <ul id="scoreList" style="list-style:none; padding:0; font-size: 18px;">Loading...</ul>
+        <button onclick="closeModal()" style="width:100%; padding:15px; background:#559122; color:white; border:none; border-radius:8px; font-weight:bold; margin-top:15px; cursor:pointer;">Close</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        // --- 1. CRASH-PROOF FIREBASE SETUP ---
+        let db = null;
+        try {
+            if (typeof firebase !== 'undefined') {
+                const firebaseConfig = {
+                    apiKey: "AIzaSyDlt5HxOU7JI46UV2S-h6yfcBUucYpjR8w",
+                    authDomain: "flappycloud-a020e.firebaseapp.com",
+                    projectId: "flappycloud-a020e",
+                    storageBucket: "flappycloud-a020e.firebasestorage.app",
+                    messagingSenderId: "1068210507083",
+                    appId: "1:1068210507083:web:e96916766c3330dad2ecce"
+                };
+                firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore();
+            }
+        } catch (error) { console.log("Database skipped to prevent crash"); }
+
+        let myUsername = "Player_" + Math.floor(Math.random() * 9999);
+        let bestScore = 0;
+        try {
+            myUsername = localStorage.getItem("snake_name") || myUsername;
+            localStorage.setItem("snake_name", myUsername);
+            bestScore = parseInt(localStorage.getItem("snake_score")) || 0;
+        } catch (e) {}
+
+        // --- 2. LEADERBOARD LOGIC ---
+        function openModal() {
+            document.getElementById('leaderboardModal').style.display = 'block';
+            let list = document.getElementById("scoreList");
+            if (!db) { list.innerHTML = "<li>Scores unavailable.</li>"; return; }
+            
+            list.innerHTML = "Loading...";
+            db.collection("snake_leaderboard").orderBy("score", "desc").limit(20).get().then((snapshot) => {
+                list.innerHTML = "";
+                let rank = 1;
+                snapshot.forEach((doc) => {
+                    list.innerHTML += `<li style="padding: 10px; border-bottom: 2px dashed rgba(0,0,0,0.1);"><b>${rank}. ${doc.id}</b> — ${doc.data().score} pts</li>`;
+                    rank++;
+                });
+                if(list.innerHTML === "") list.innerHTML = "<li>No scores yet!</li>";
+            }).catch(err => { list.innerHTML = "<li>Error loading scores.</li>"; });
+        }
+        function closeModal() { document.getElementById('leaderboardModal').style.display = 'none'; }
+
+        // --- 3. GAME CORE ---
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        
+        const GRID = 20; 
+        
+        function resizeCanvas() {
+            canvas.width = Math.floor(window.innerWidth / GRID) * GRID;
+            canvas.height = Math.floor(window.innerHeight / GRID) * GRID;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        let snake = [];
+        let food = { x: 0, y: 0 };
+        let dx = GRID; 
+        let dy = 0;
+        let score = 0;
+        let crashed = false;
+        
+        let lastRenderTime = 0;
+        const SNAKE_SPEED = 10; 
+
+        function spawnFood() {
+            food.x = Math.floor(Math.random() * (canvas.width / GRID)) * GRID;
+            food.y = Math.floor(Math.random() * (canvas.height / GRID)) * GRID;
+            snake.forEach(segment => {
+                if(segment.x === food.x && segment.y === food.y) spawnFood();
+            });
+        }
+
+        function resetGame() {
+            crashed = false;
+            score = 0;
+            dx = GRID; dy = 0;
+            let startX = Math.floor((canvas.width/2)/GRID)*GRID;
+            let startY = Math.floor((canvas.height/2)/GRID)*GRID;
+            snake = [ {x: startX, y: startY}, {x: startX - GRID, y: startY}, {x: startX - GRID*2, y: startY} ];
+            spawnFood();
+        }
+
+        function gameLoop(currentTime) {
+            window.requestAnimationFrame(gameLoop);
+            const secondsSinceLastRender = (currentTime - lastRenderTime) / 1000;
+            if (secondsSinceLastRender < 1 / SNAKE_SPEED) return;
+            
+            lastRenderTime = currentTime;
+            update();
+            draw();
+        }
+
+        function update() {
+            if (crashed) return;
+
+            const head = { x: snake[0].x + dx, y: snake[0].y + dy };
+
+            // Wall Collision
+            if (head.x < 0 || head.x >= canvas.width || head.y < 0 || head.y >= canvas.height) {
+                triggerCrash(); return;
+            }
+
+            // Self Collision
+            for (let i = 0; i < snake.length; i++) {
+                if (head.x === snake[i].x && head.y === snake[i].y) {
+                    triggerCrash(); return;
+                }
+            }
+
+            snake.unshift(head); 
+
+            // Food Collision
+            if (head.x === food.x && head.y === food.y) {
+                score++;
+                spawnFood();
+            } else {
+                snake.pop(); 
+            }
+        }
+
+        function triggerCrash() {
+            crashed = true;
+            if (score > bestScore) {
+                bestScore = score;
+                try { localStorage.setItem("snake_score", bestScore); } catch(e) {}
+                if (db) { db.collection("snake_leaderboard").doc(myUsername).set({ score: bestScore }); }
+            }
+        }
+
+        function draw() {
+            ctx.fillStyle = "#2c3e50"; 
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (crashed) {
+                ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(0,0,canvas.width, canvas.height);
+                ctx.fillStyle = "white"; ctx.font = "bold 40px Arial"; ctx.fillText("CRASHED", canvas.width/2 - 100, canvas.height/2 - 20);
+                ctx.font = "20px Arial"; ctx.fillText("Tap to Restart", canvas.width/2 - 65, canvas.height/2 + 30);
+            } else {
+                ctx.fillStyle = "#e74c3c";
+                ctx.fillRect(food.x, food.y, GRID, GRID);
+
+                snake.forEach((segment, index) => {
+                    ctx.fillStyle = index === 0 ? "#2ecc71" : "#27ae60"; 
+                    ctx.fillRect(segment.x, segment.y, GRID - 1, GRID - 1);
+                });
+            }
+
+            ctx.fillStyle = "white"; 
+            ctx.font = "bold 40px Arial"; 
+            ctx.fillText(score, canvas.width/2 - 15, 80);
+        }
+
+        // --- 4. SWIPE CONTROLS FOR MOBILE ---
+        let touchStartX = 0; let touchStartY = 0;
+        
+        document.body.addEventListener('touchmove', (e) => { 
+            if(e.target.className !== 'ui-btn') e.preventDefault(); 
+        }, { passive: false });
+
+        document.body.addEventListener("touchstart", (e) => {
+            if (e.target.className !== 'ui-btn' && e.target.tagName !== 'BUTTON') {
+                if (crashed) { resetGame(); }
+                touchStartX = e.changedTouches[0].clientX;
+                touchStartY = e.changedTouches[0].clientY;
+            }
+        }, { passive: false });
+
+        document.body.addEventListener("touchend", (e) => {
+            if (crashed || e.target.className === 'ui-btn' || e.target.tagName === 'BUTTON') return;
+            
+            let touchEndX = e.changedTouches[0].clientX;
+            let touchEndY = e.changedTouches[0].clientY;
+            let deltaX = touchEndX - touchStartX;
+            let deltaY = touchEndY - touchStartY;
+
+            if (Math.abs(deltaX) > Math.abs(deltaY)) {
+                if (deltaX > 30 && dx === 0) { dx = GRID; dy = 0; } 
+                else if (deltaX < -30 && dx === 0) { dx = -GRID; dy = 0; } 
+            } else {
+                if (deltaY > 30 && dy === 0) { dx = 0; dy = GRID; } 
+                else if (deltaY < -30 && dy === 0) { dx = 0; dy = -GRID; } 
+            }
+        });
+
+        resetGame();
+        window.requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
